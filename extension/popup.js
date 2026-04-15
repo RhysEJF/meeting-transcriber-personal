@@ -3,103 +3,55 @@
 /// <reference path="../types/index.js" />
 
 window.onload = function () {
-  const autoModeRadio = document.querySelector("#auto-mode")
-  const manualModeRadio = document.querySelector("#manual-mode")
+  const statusDot = document.querySelector("#status-dot")
+  const statusLabel = document.querySelector("#status-label")
+  const transcriptInfo = document.querySelector("#transcript-info")
   const versionElement = document.querySelector("#version")
-  // const notice = document.querySelector("#notice")
-
-
-  // Platform Checkboxes
-  const googleMeetToggle = /** @type {HTMLInputElement} */ (document.querySelector("#enable-google-meet"))
-  const teamsToggle = /** @type {HTMLInputElement} */ (document.querySelector("#enable-teams"))
-  const zoomToggle = /** @type {HTMLInputElement} */ (document.querySelector("#enable-zoom"))
 
   if (versionElement) {
-    versionElement.innerHTML = `v${chrome.runtime.getManifest().version}`
+    versionElement.textContent = "v" + chrome.runtime.getManifest().version
   }
 
-  chrome.storage.sync.get(["operationMode"], function (resultSyncUntyped) {
-    const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
-    if (autoModeRadio instanceof HTMLInputElement && manualModeRadio instanceof HTMLInputElement) {
-      if (resultSync.operationMode === "manual") {
-        manualModeRadio.checked = true
-      }
-      else {
-        autoModeRadio.checked = true
+  function updateStatus() {
+    chrome.storage.local.get(["meeting_active", "meetings"], function (result) {
+      // Update recording status
+      const isActive = result.meeting_active === true
+      if (statusDot && statusLabel) {
+        statusDot.className = "status-dot " + (isActive ? "recording" : "idle")
+        statusLabel.className = "status-label " + (isActive ? "recording" : "idle")
+        statusLabel.textContent = isActive ? "Recording" : "Idle"
       }
 
-      autoModeRadio.addEventListener("change", function () {
-        chrome.storage.sync.set({ operationMode: "auto" }, function () { })
-      })
-      manualModeRadio.addEventListener("change", function () {
-        chrome.storage.sync.set({ operationMode: "manual" }, function () { })
-      })
+      // Update last transcript
+      if (transcriptInfo) {
+        const meetings = result.meetings
+        if (meetings && meetings.length > 0) {
+          const last = meetings[meetings.length - 1]
+          const title = last.meetingTitle || last.title || "Untitled meeting"
+          const timestamp = new Date(last.meetingStartTimestamp).toLocaleString()
+          transcriptInfo.innerHTML =
+            '<div class="transcript-title">' + escapeHtml(title) + '</div>' +
+            '<div class="transcript-time">' + escapeHtml(timestamp) + '</div>'
+        } else {
+          transcriptInfo.innerHTML = '<div class="no-transcript">No transcripts yet</div>'
+        }
+      }
+    })
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement("div")
+    div.textContent = text
+    return div.innerHTML
+  }
+
+  // Initial load
+  updateStatus()
+
+  // Live updates when storage changes
+  chrome.storage.onChanged.addListener(function (changes, areaName) {
+    if (areaName === "local") {
+      updateStatus()
     }
   })
-
-  /**
-   * Syncs checkbox UI with actual background script registration status
-   * @param {HTMLInputElement} element 
-   * @param {Platform} platform 
-   */
-  function syncPlatformStatus(element, platform) {
-    /** @type {ExtensionMessage} */
-    const message = {
-      type: "get_platform_status",
-      platform: platform
-    }
-    chrome.runtime.sendMessage(message, (responseUntyped) => {
-      const response = /** @type {ExtensionResponse} */ (responseUntyped)
-      if (response && response.success) {
-        element.checked = response.message === "Enabled"
-      }
-    })
-
-    element.addEventListener("change", () => {
-      const type = element.checked ? "enable_platform" : "disable_platform"
-
-      /** @type {ExtensionMessage} */
-      const message = {
-        type: type,
-        platform: platform
-      }
-      chrome.runtime.sendMessage(message, (responseUntyped) => {
-        const response = /** @type {ExtensionResponse} */ (responseUntyped)
-        if (response.success) {
-          switch (platform) {
-            case "google_meet":
-              chrome.storage.sync.set({ wantGoogleMeet: element.checked }, function () { })
-              break
-            case "teams":
-              chrome.storage.sync.set({ wantTeams: element.checked }, function () { })
-              break
-            case "zoom":
-              chrome.storage.sync.set({ wantZoom: element.checked }, function () { })
-              break
-            default:
-              break
-          }
-        }
-        else {
-          element.checked = !element.checked // Revert on failure
-          console.error(`Failed to toggle ${platform}:`, response.message)
-        }
-      })
-    })
-  }
-
-  // Initialize Toggles
-  if (googleMeetToggle) {
-    syncPlatformStatus(googleMeetToggle, "google_meet")
-  }
-  if (teamsToggle) {
-    syncPlatformStatus(teamsToggle, "teams")
-  }
-  if (zoomToggle) {
-    syncPlatformStatus(zoomToggle, "zoom")
-  }
-
-  // notice?.addEventListener("click", () => {
-  //   alert("The transcript may not always be accurate and is only intended to aid in improving productivity. It is the responsibility of the user to ensure they comply with any applicable laws/rules.")
-  // })
 }

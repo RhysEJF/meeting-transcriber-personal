@@ -1,14 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "TranscripTonic",
-  "version": "3.3.1",
-  "description": "Simple Google Meet transcripts. Private and open source.",
+  "name": "Meeting Transcriber",
+  "version": "1.0.0",
+  "description": "Captures speaker-named transcripts from Google Meet",
   "action": {
-    "default_icon": "icon.png",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
     "default_popup": "popup.html"
   },
   "icons": {
-    "128": "icon.png"
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
   },
   "permissions": [
     "storage",
@@ -17,17 +23,13 @@
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
-    "https://meet.google.com/*",
-    "http://localhost:*/*"
+    "https://meet.google.com/*"
   ],
   "optional_permissions": [
     "notifications"
   ],
   "optional_host_permissions": [
-    "*://*/*",
-    "https://*.zoom.us/",
-    "https://teams.live.com/*",
-    "https://teams.microsoft.com/*"
+    "*://*/*"
   ],
   "background": {
     "service_worker": "background.js"

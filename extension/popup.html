@@ -1,247 +1,173 @@
-<!-- popup.html -->
 <!DOCTYPE html>
 <html>
 
 <head>
-  <title>TranscripTonic</title>
+  <title>Meeting Transcriber</title>
   <style>
-    @import url("https://fonts.googleapis.com/css2?family=TASA+Explorer:wght@400;700&?family=SUSE:wght@700&display=swap");
-
-    body {
-      width: 560px;
-      padding: 1.5rem;
-      background: #071f29;
-      color: #C0C0C0;
-      font-family: "TASA Explorer", sans-serif;
-      font-size: 0.875rem;
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
     }
 
-    h1 {
-      font-size: 2rem;
-      margin: 0;
+    body {
+      width: 320px;
+      padding: 16px;
+      background: #1A1A2E;
+      color: #E0E0E0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
     }
 
     .header {
-      margin-bottom: 1.25rem;
-    }
-
-    .header-content {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 16px;
     }
 
-    .header-description {
-      margin: 0;
+    .header img {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
     }
 
-    .logo {
-      width: 48px;
-      height: 48px;
-      border-radius: 96px;
+    .header h1 {
+      font-size: 15px;
+      font-weight: 600;
+      color: #FFFFFF;
     }
 
-    .get-started {
-      padding: 1rem;
-      background-color: rgba(255, 255, 255, 0.1);
-      backdrop-filter: blur(4px);
+    .status-card {
+      background: rgba(255, 255, 255, 0.06);
       border-radius: 8px;
-      margin-bottom: 1rem;
-      text-align: left;
+      padding: 12px;
+      margin-bottom: 12px;
     }
 
-    .platform-toggles {
+    .status-row {
       display: flex;
-      gap: 1.5rem;
-      /* margin-bottom: 1rem; */
+      align-items: center;
+      gap: 8px;
     }
 
-    .checkbox-group {
-      display: flex;
-      gap: 0.25rem;
-      align-items: flex-end;
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
     }
 
-    ul {
-      padding-inline-start: 20px;
+    .status-dot.idle {
+      background: #6B7280;
     }
 
-    p {
-      margin-bottom: 0;
+    .status-dot.recording {
+      background: #EF4444;
+      animation: pulse 1.5s ease-in-out infinite;
     }
 
-    .radio-item {
-      display: flex;
-      gap: 0.5rem;
-      align-items: start;
-      margin-bottom: 1rem;
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
     }
 
-    .sub-text {
-      color: #a0a0a0;
+    .status-label {
+      font-weight: 600;
+      font-size: 13px;
     }
 
-    input {
-      margin-top: 0.25rem;
-      accent-color: #2A9ACA;
-      width: 18px;
-      height: 18px;
-      cursor: pointer;
+    .status-label.idle {
+      color: #9CA3AF;
     }
 
-    label {
-      margin: 0;
-      margin-bottom: 0.25rem;
-      cursor: pointer;
+    .status-label.recording {
+      color: #EF4444;
     }
 
-    a {
-      color: #2A9ACA;
-      font-weight: bold;
-      text-underline-offset: 4px;
+    .last-transcript {
+      background: rgba(255, 255, 255, 0.06);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
     }
 
-    button {
-      color: #2A9ACA;
-      font-weight: bold;
-      text-decoration: underline;
-      text-underline-offset: 4px;
-      font-family: "TASA Explorer", sans-serif;
-      background: transparent;
-      border: none;
-      cursor: pointer;
+    .section-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #6B7280;
+      margin-bottom: 6px;
     }
 
-    .divider {
-      border: 1px solid #2a9aca33;
-      margin: 1rem 0rem;
+    .transcript-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: #E0E0E0;
+      margin-bottom: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .beta {
-      margin-bottom: 1.5rem;
-      display: flex;
-      /* gap: 0.25rem; */
+    .transcript-time {
+      font-size: 11px;
+      color: #6B7280;
+    }
+
+    .no-transcript {
+      font-size: 12px;
+      color: #6B7280;
+      font-style: italic;
     }
 
     .footer {
-      margin-bottom: 2.75rem;
-      display: flex;
-      gap: 1.5rem;
-      justify-content: space-between;
-    }
-
-    .footer-link {
       display: flex;
       justify-content: space-between;
+      align-items: center;
     }
 
-    .footer-separator {
-      margin: 0 0.5rem;
+    .footer a {
+      color: #2A9ACA;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 500;
     }
 
-    .tool-logo {
-      height: 24px;
-      width: auto;
+    .footer a:hover {
+      text-decoration: underline;
     }
 
-    .right-arrow {
-      font-family: "SUSE", sans-serif;
-      font-size: small;
+    .version {
+      font-size: 11px;
+      color: #4B5563;
     }
   </style>
 </head>
 
 <body>
-  <div>
-    <div class="header">
-      <div class="header-content">
-        <div class="header-text">
-          <h1>TranscripTonic</h1>
-          <p class="header-description">
-            Simple Google Meet transcripts. Private and open source.
-          </p>
-        </div>
-        <img class="logo" src="./icon.png" alt="Extension icon" />
-      </div>
+  <div class="header">
+    <img src="./icons/icon-128.png" alt="Meeting Transcriber" />
+    <h1>Meeting Transcriber</h1>
+  </div>
+
+  <div class="status-card">
+    <div class="status-row">
+      <div id="status-dot" class="status-dot idle"></div>
+      <span id="status-label" class="status-label idle">Idle</span>
     </div>
+  </div>
 
-
-
-    <div class="get-started">
-      <div>
-        <div class="platform-toggles">
-          <div class="checkbox-group">
-            <input type="checkbox" id="enable-google-meet" />
-            <label for="enable-google-meet"><b>Google Meet</b></label>
-          </div>
-          <div class="checkbox-group">
-            <input type="checkbox" id="enable-teams" />
-            <label for="enable-teams"><b>Teams</b> (beta)</label>
-          </div>
-          <div class="checkbox-group">
-            <input type="checkbox" id="enable-zoom" />
-            <label for="enable-zoom"><b>Zoom</b> (beta)</label>
-          </div>
-        </div>
-      </div>
-      <hr class="divider" />
-      <div class="radio-item">
-        <input type="radio" name="mode" id="auto-mode" />
-        <label for="auto-mode"><b>Auto mode</b>
-          <br /><span class="sub-text">Get transcripts of all meetings</span>
-        </label>
-      </div>
-      <div class="radio-item">
-        <input type="radio" name="mode" id="manual-mode" />
-        <label for="manual-mode"><b>Manual mode</b> <br />
-          <span class="sub-text">Switch on transcript as needed during the meeting</span>
-        </label>
-      </div>
-      <!-- <hr class="divider" /> -->
-      <p>In both modes, transcript will be downloaded as a text file at the
-        end of each meeting
-      </p>
+  <div class="last-transcript">
+    <div class="section-label">Last transcript</div>
+    <div id="transcript-info">
+      <div class="no-transcript">No transcripts yet</div>
     </div>
+  </div>
 
-    <div class="get-started" style="display: flex; gap: 1rem; align-items: center;">
-      <div style="display: flex; gap: 0.25rem; align-items: center;">
-        <img class="tool-logo" src="./icons/google-docs.svg" alt="Google Docs logo">
-        <img class="tool-logo" src="./icons/notion.svg" alt="Notion logo">
-      </div>
-      <p style="margin-top: 0px;">You can integrate
-        TranscripTonic with your
-        favourite tools like <b>Google Docs, Notion, n8n and more</b> using <a href="meetings.html#webhooks"
-          target="_blank"><b>webhooks <span class="right-arrow">&rarr;</span></b></a></p>
-    </div>
-
-    <div>
-      <!-- <div class="beta" style="justify-content: flex-start;">
-        <p style="margin: 0; color: orange"><b>Teams and Zoom transcripts are in beta:</b></p>
-        <span class="footer-separator"></span>
-        <button id="enable-beta">Enable</button>
-        <span>or&nbsp;&nbsp;</span>
-        <a href="https://github.com/vivek-nexus/transcriptonic/wiki/Zoom-and-Teams-beta-testing" target="_blank">learn
-          more</a>
-      </div> -->
-      <div class="footer">
-        <a href="./meetings.html" target="_blank">Last 10 meetings <span class="right-arrow">&rarr;</span></a>
-        <div>
-          <a href="https://github.com/vivek-nexus/transcriptonic#readme" target="_blank">Get help</a>
-          <span class="footer-separator">&#9679;</span>
-          <a href="https://github.com/vivek-nexus/transcriptonic/issues" target="_blank">Report a bug</a>
-        </div>
-      </div>
-      <p class="footer-link">
-        <span>
-          <span id="version"></span> /
-          <!-- <button id="notice">Notice</button> -->
-          <a href="https://github.com/vivek-nexus/transcriptonic?tab=readme-ov-file#notice" target="_blank">Notice</a>
-        </span>
-        <span>
-          Another project by <a href="https://vivek-nexus.github.io" target="_blank">Vivek</a>
-        </span>
-      </p>
-    </div>
+  <div class="footer">
+    <a href="./meetings.html" target="_blank">All meetings</a>
+    <span id="version" class="version"></span>
   </div>
 
   <script src="popup.js"></script>
