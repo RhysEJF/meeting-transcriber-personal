@@ -2,6 +2,9 @@
 /// <reference path="../types/chrome.d.ts" />
 /// <reference path="../types/index.js" />
 
+// Import transcript formatter for markdown export generation
+importScripts("transcript-formatter.js")
+
 /** @type {Intl.DateTimeFormatOptions} */
 const timeFormat = {
     year: "numeric",
@@ -33,12 +36,39 @@ const PLATFORM_CONFIGS = {
     }
 }
 
+const DEFAULT_LOCAL_WEBHOOK_URL = "http://localhost:3456/upload"
+
+/**
+ * Sets the extension badge to reflect current state.
+ * @param {"idle" | "recording" | "saved" | "error"} state
+ */
+function setBadgeState(state) {
+    switch (state) {
+        case "idle":
+            chrome.action.setBadgeText({ text: "" })
+            break
+        case "recording":
+            chrome.action.setBadgeText({ text: "REC" })
+            chrome.action.setBadgeBackgroundColor({ color: "#4CAF50" })
+            break
+        case "saved":
+            chrome.action.setBadgeText({ text: "OK" })
+            chrome.action.setBadgeBackgroundColor({ color: "#2196F3" })
+            break
+        case "error":
+            chrome.action.setBadgeText({ text: "!" })
+            chrome.action.setBadgeBackgroundColor({ color: "#F44336" })
+            break
+    }
+}
+
 
 chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendResponse) {
     const message = /** @type {ExtensionMessage} */ (messageUnTyped)
     console.log(message.type)
 
     if (message.type === "new_meeting_started") {
+        setBadgeState("recording")
         // Saving current tab id, to download transcript when this tab is closed
         chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
             const tabId = tabs[0].id
@@ -293,7 +323,7 @@ chrome.runtime.onInstalled.addListener(() => {
     reRegisterContentScripts()
 
     // Set defaults values
-    chrome.storage.sync.get(["autoPostWebhookAfterMeeting", "autoDownloadFileAfterMeeting", "operationMode", "webhookBodyType", "webhookUrl"], function (resultSyncUntyped) {
+    chrome.storage.sync.get(["autoPostWebhookAfterMeeting", "autoDownloadFileAfterMeeting", "operationMode", "webhookBodyType", "webhookUrl", "localWebhookUrl"], function (resultSyncUntyped) {
         const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
 
         chrome.storage.sync.set({
@@ -301,6 +331,7 @@ chrome.runtime.onInstalled.addListener(() => {
             autoDownloadFileAfterMeeting: resultSync.autoDownloadFileAfterMeeting === false ? false : true,
             operationMode: resultSync.operationMode === "manual" ? "manual" : "auto",
             webhookBodyType: resultSync.webhookBodyType === "advanced" ? "advanced" : "simple",
+            localWebhookUrl: resultSync.localWebhookUrl || DEFAULT_LOCAL_WEBHOOK_URL,
         }, function () { })
     })
 })
@@ -340,6 +371,10 @@ function processLastMeeting() {
                         if (resultSync.autoPostWebhookAfterMeeting && resultSync.webhookUrl) {
                             promises.push(postTranscriptToWebhook(lastIndex))
                         }
+
+                        // Always post to local webhook (drains pending uploads first)
+                        // @ts-ignore
+                        promises.push(sendToLocalWebhookWithRetry(resultLocal.meetings[lastIndex]))
 
                         // Execute all promises in parallel
                         Promise.all(promises)
@@ -392,6 +427,13 @@ function pickupLastMeetingFromStorage() {
                         webhookPostStatus: "new"
                     }
 
+                    // Generate markdown export if transcript is non-empty
+                    const markdownExport = generateMarkdownTranscript(newMeetingEntry)
+                    if (markdownExport) {
+                        newMeetingEntry.markdownExport = markdownExport
+                        console.log("Markdown transcript generated (" + markdownExport.length + " chars)")
+                    }
+
                     // Get existing recent meetings and add the new meeting
                     chrome.storage.local.get(["meetings"], function (resultLocalUntyped) {
                         const resultLocal = /** @type {ResultLocal} */ (resultLocalUntyped)
@@ -403,8 +445,12 @@ function pickupLastMeetingFromStorage() {
                             meetings = meetings.slice(-10)
                         }
 
-                        // Save updated recent transcripts
-                        chrome.storage.local.set({ meetings: meetings }, function () {
+                        // Save updated recent transcripts and lastExport for webhook step
+                        const storageUpdate = { meetings: meetings }
+                        if (markdownExport) {
+                            storageUpdate.lastExport = markdownExport
+                        }
+                        chrome.storage.local.set(storageUpdate, function () {
                             console.log("Last meeting picked up")
                             resolve("Last meeting picked up")
                         })
@@ -620,6 +666,110 @@ function postTranscriptToWebhook(index) {
     })
 }
 
+
+/**
+ * Posts a single payload to the local webhook receiver.
+ * @param {{ transcript: string, title: string, date: string }} payload
+ * @returns {Promise<any>}
+ */
+function postToLocalWebhook(payload) {
+    return new Promise((resolve, reject) => {
+        chrome.storage.sync.get(["localWebhookUrl"], function (resultSyncUntyped) {
+            const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
+            const webhookUrl = resultSync.localWebhookUrl || DEFAULT_LOCAL_WEBHOOK_URL
+
+            fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            }).then(response => {
+                if (!response.ok) {
+                    throw new Error(`Local webhook failed: ${response.status} ${response.statusText}`)
+                }
+                return response.json()
+            }).then(data => {
+                resolve(data)
+            }).catch(error => {
+                reject(error)
+            })
+        })
+    })
+}
+
+/**
+ * Drains pending uploads in FIFO order. Returns the remaining uploads on first failure.
+ * @param {PendingUpload[]} uploads
+ * @param {number} index
+ * @returns {Promise<PendingUpload[]>}
+ */
+function drainPendingUploads(uploads, index) {
+    return new Promise((resolve) => {
+        if (index >= uploads.length) {
+            resolve([])
+            return
+        }
+
+        const payload = {
+            transcript: uploads[index].transcript,
+            title: uploads[index].title,
+            date: uploads[index].date
+        }
+
+        postToLocalWebhook(payload).then(() => {
+            console.log(`Pending upload ${index + 1}/${uploads.length} sent successfully`)
+            drainPendingUploads(uploads, index + 1).then(resolve)
+        }).catch(error => {
+            console.error(`Pending upload ${index + 1}/${uploads.length} failed:`, error)
+            resolve(uploads.slice(index))
+        })
+    })
+}
+
+/**
+ * Drains any pending uploads, then sends the current meeting transcript to the local webhook.
+ * Always resolves (never rejects) — failure is handled internally via pending_uploads + badge.
+ * @param {Meeting} meeting
+ * @returns {Promise<string>}
+ */
+function sendToLocalWebhookWithRetry(meeting) {
+    return new Promise((resolve) => {
+        chrome.storage.local.get(["pending_uploads"], function (resultLocalUntyped) {
+            const resultLocal = /** @type {ResultLocal} */ (resultLocalUntyped)
+            const pendingUploads = resultLocal.pending_uploads || []
+
+            drainPendingUploads(pendingUploads, 0).then(remaining => {
+                const transcript = meeting.markdownExport || generateMarkdownTranscript(meeting)
+                const title = meeting.meetingTitle || meeting.title || "Untitled Meeting"
+                const date = new Date(meeting.meetingStartTimestamp).toISOString().slice(0, 10)
+
+                const payload = { transcript, title, date }
+
+                postToLocalWebhook(payload).then(() => {
+                    // Success — save remaining pending (all drained ones removed), clear lastExport
+                    chrome.storage.local.set({ pending_uploads: remaining, lastExport: null }, function () {
+                        setBadgeState("saved")
+                        console.log("Transcript sent to local webhook successfully")
+                        resolve("Local webhook posted successfully")
+                    })
+                }).catch(error => {
+                    // Failure — queue current transcript for retry
+                    console.error("Local webhook failed:", error)
+                    remaining.push({
+                        transcript: payload.transcript,
+                        title: payload.title,
+                        date: payload.date,
+                        failedAt: new Date().toISOString()
+                    })
+                    chrome.storage.local.set({ pending_uploads: remaining }, function () {
+                        setBadgeState("error")
+                        console.log("Transcript saved to pending_uploads for retry")
+                        resolve("Local webhook failed, transcript queued for retry")
+                    })
+                })
+            })
+        })
+    })
+}
 
 /**
  * Format transcript entries into string

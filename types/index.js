@@ -37,6 +37,8 @@
  * @property {ChatMessages} chatMessages
  * @property {IsDeferredUpdatedAvailable | undefined} isDeferredUpdatedAvailable
  * @property {Meeting[] | undefined} meetings
+ * @property {string | undefined} lastExport last generated markdown transcript for webhook consumption
+ * @property {PendingUpload[] | undefined} pending_uploads transcripts queued for local webhook delivery
  */
 
 /**
@@ -55,6 +57,7 @@
  * @property {TranscriptBlock[] | []} transcript array containing transcript blocks from the meeting
  * @property {ChatMessage[] | []} chatMessages array containing chat messages from the meeting
  * @property {"new" | "failed" | "successful"} webhookPostStatus status of the webhook post request
+ * @property {string} [markdownExport] generated markdown transcript with YAML frontmatter
  */
 
 /**
@@ -93,6 +96,7 @@
  * @property {wantGoogleMeet} wantGoogleMeet
  * @property {wantTeams} wantTeams
  * @property {wantZoom} wantZoom
+ * @property {string} [localWebhookUrl] configurable localhost webhook URL
 */
 
 /**
@@ -143,6 +147,14 @@
 
 /**
  * @typedef {"google_meet" | "teams" | "zoom"} Platform URL of the webhook
+ */
+
+/**
+ * @typedef {Object} PendingUpload A transcript payload queued for retry
+ * @property {string} transcript formatted markdown transcript
+ * @property {string} title meeting title
+ * @property {string} date meeting date in YYYY-MM-DD format
+ * @property {string} failedAt ISO timestamp of when the upload failed
  */
 
 // CONTENT SCRIPT ERRORS
