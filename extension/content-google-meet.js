@@ -49,6 +49,10 @@ let hasMeetingStarted = false
 // Capture meeting end to suppress any errors
 let hasMeetingEnded = false
 
+// Caption parent observer for detecting caption container removal mid-meeting
+/** @type {MutationObserver | null} */
+let captionParentObserver = null
+
 /** @type {ExtensionStatusJSON} */
 let extensionStatusJSON
 
@@ -151,6 +155,26 @@ function meetingRoutines(uiType) {
     //*********** MEETING START ROUTINES **********//
     updateMeetingTitle()
 
+    // --- Tab close / visibility change recovery ---
+    // Flush and save partial transcript if the tab is closing or hidden mid-meeting.
+    function emergencySave() {
+      if (hasMeetingEnded) return
+      // Flush any buffered speaker data
+      if ((personNameBuffer !== "") && (transcriptTextBuffer !== "")) {
+        pushBufferToTranscript()
+      }
+      // Write to storage synchronously (best-effort — chrome.storage is async but fires before unload completes in practice)
+      overWriteChromeStorage(["transcript", "chatMessages"], true)
+      console.log("Emergency save triggered — partial transcript saved")
+    }
+
+    window.addEventListener("beforeunload", emergencySave)
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "hidden" && hasMeetingStarted && !hasMeetingEnded) {
+        emergencySave()
+      }
+    })
+
     /** @type {MutationObserver} */
     let transcriptObserver
     /** @type {MutationObserver} */
@@ -158,8 +182,8 @@ function meetingRoutines(uiType) {
 
     // **** REGISTER TRANSCRIPT AND CHAT MESSAGES LISTENERS **** //
     // REGISTER TRANSCRIPT LISTENER
-    // Wait for captions icon to be visible. When user is waiting in meeting lobbing for someone to let them in, the call end icon is visible, but the captions icon is still not visible.
-    waitForElement(captionsIconData.selector, captionsIconData.text)
+    // Wait for captions icon to be visible (with 15s timeout for lobby/slow-load cases).
+    waitForElement(captionsIconData.selector, captionsIconData.text, 15000)
       .then(() => {
         // CRITICAL DOM DEPENDENCY
         const captionsButton = selectElements(captionsIconData.selector, captionsIconData.text)[0]
@@ -176,7 +200,8 @@ function meetingRoutines(uiType) {
         })
 
         // Allow DOM to be updated. Once updated, next "then" block will be executed.
-        return waitForElement(`div[role="region"][tabindex="0"]`)
+        // Use 10s timeout — if caption container never appears after clicking CC, captions may be unavailable.
+        return waitForElement(`div[role="region"][tabindex="0"]`, undefined, 10000)
           .then(targetNode => (targetNode))
       })
       .then((targetNode) => {
@@ -189,6 +214,43 @@ function meetingRoutines(uiType) {
 
           // Start observing the transcript element and chat messages element for configured mutations
           transcriptObserver.observe(transcriptTargetNode, mutationConfig)
+
+          // --- Caption disruption detection ---
+          // Watch the caption container's parent for removal of the caption region.
+          // If captions are disabled mid-meeting (user or Meet), show warning and preserve data.
+          const captionParent = transcriptTargetNode.parentElement
+          if (captionParent) {
+            captionParentObserver = new MutationObserver((mutations) => {
+              for (const mutation of mutations) {
+                for (const removed of mutation.removedNodes) {
+                  if (removed === transcriptTargetNode || (removed instanceof HTMLElement && removed.contains(transcriptTargetNode))) {
+                    console.warn("Caption container removed — captions may have been disabled")
+                    // Flush buffer to preserve partial transcript
+                    if ((personNameBuffer !== "") && (transcriptTextBuffer !== "")) {
+                      pushBufferToTranscript()
+                    }
+                    // Badge warning
+                    chrome.runtime.sendMessage({ type: "caption_disrupted" })
+                    showNotification({ status: 400, message: "<strong>Captions were disabled</strong> <br /> Partial transcript has been preserved. Re-enable captions to continue." })
+                    return
+                  }
+                }
+                // Check if caption container reappeared (re-enabled)
+                for (const added of mutation.addedNodes) {
+                  if (added instanceof HTMLElement && added.querySelector && added.querySelector(`div[role="region"][tabindex="0"]`)) {
+                    console.log("Caption container reappeared — resuming observation")
+                    const newTarget = added.querySelector(`div[role="region"][tabindex="0"]`)
+                    if (newTarget && transcriptObserver) {
+                      transcriptObserver.observe(newTarget, mutationConfig)
+                      chrome.runtime.sendMessage({ type: "new_meeting_started" })
+                      showNotification({ status: 200, message: "<strong>Captions re-enabled</strong> <br /> Transcription resumed" })
+                    }
+                  }
+                }
+              }
+            })
+            captionParentObserver.observe(captionParent, { childList: true, subtree: true })
+          }
 
           // Show confirmation message from extensionStatusJSON, once observation has started, based on operation mode
           chrome.storage.sync.get(["operationMode"], function (resultSyncUntyped) {
@@ -208,8 +270,14 @@ function meetingRoutines(uiType) {
       .catch((err) => {
         console.error(err)
         isTranscriptDomErrorCaptured = true
-        showNotification(extensionStatusJSON_bug)
-
+        // If CC button was not found at all (timeout), show a specific warning
+        if (err && err.message && err.message.includes("Timeout")) {
+          console.warn("CC button not found or captions unavailable — setting badge warning")
+          chrome.runtime.sendMessage({ type: "cc_unavailable" })
+          showNotification({ status: 400, message: "<strong>Captions may be unavailable</strong> <br /> Try enabling captions manually using the CC button" })
+        } else {
+          showNotification(extensionStatusJSON_bug)
+        }
         logError("001", err)
       })
 
@@ -260,6 +328,9 @@ function meetingRoutines(uiType) {
         }
         if (chatMessagesObserver) {
           chatMessagesObserver.disconnect()
+        }
+        if (captionParentObserver) {
+          captionParentObserver.disconnect()
         }
 
         // Push any data in the buffer variables to the transcript array, but avoid pushing blank ones. Needed to handle one or more speaking when meeting ends.
@@ -572,20 +643,26 @@ function selectElements(selector, text) {
 }
 
 /**
- * @description Efficiently waits until the element of the specified selector and textContent appears in the DOM. Polls only on animation frame change
+ * @description Efficiently waits until the element of the specified selector and textContent appears in the DOM. Polls only on animation frame change.
  * @param {string} selector
  * @param {string | RegExp} [text]
+ * @param {number} [timeoutMs] - Optional timeout in milliseconds. Rejects if element not found within this time.
  */
-async function waitForElement(selector, text) {
+async function waitForElement(selector, text, timeoutMs) {
+  const deadline = timeoutMs ? Date.now() + timeoutMs : null
   if (text) {
-    // loops for every animation frame change, until the required element is found
     while (!Array.from(document.querySelectorAll(selector)).find(element => element.textContent === text)) {
+      if (deadline && Date.now() > deadline) {
+        throw new Error(`Timeout waiting for element ${selector} with text "${text}"`)
+      }
       await new Promise((resolve) => requestAnimationFrame(resolve))
     }
   }
   else {
-    // loops for every animation frame change, until the required element is found
     while (!document.querySelector(selector)) {
+      if (deadline && Date.now() > deadline) {
+        throw new Error(`Timeout waiting for element ${selector}`)
+      }
       await new Promise((resolve) => requestAnimationFrame(resolve))
     }
   }
@@ -605,7 +682,7 @@ function showNotification(extensionStatusJSON) {
 
   logo.setAttribute(
     "src",
-    "https://ejnana.github.io/transcripto-status/icon.png"
+    chrome.runtime.getURL("icons/icon-128.png")
   )
   logo.setAttribute("height", "32px")
   logo.setAttribute("width", "32px")
@@ -725,40 +802,11 @@ function meetsMinVersion(oldVer, newVer) {
  * @description Fetches extension status from GitHub and saves to chrome storage. Defaults to 200, if remote server is unavailable.
  */
 function checkExtensionStatus() {
-  return new Promise((resolve, reject) => {
-    // Set default value as 200
+  return new Promise((resolve) => {
+    // Always report as running — no remote status check for this private fork
     extensionStatusJSON = { status: 200, message: "<strong>Meeting Transcriber is running</strong> <br /> Do not turn off captions" }
-
-    // https://stackoverflow.com/a/42518434
-    fetch(
-      "https://ejnana.github.io/transcripto-status/status-prod-meet.json",
-      { cache: "no-store" }
-    )
-      .then((response) => response.json())
-      .then((result) => {
-        const minVersion = result.minVersion
-
-        // Disable extension if version is below the min version
-        if (!meetsMinVersion(chrome.runtime.getManifest().version, minVersion)) {
-          extensionStatusJSON.status = 400
-          extensionStatusJSON.message = `<strong>Meeting Transcriber is not running</strong> <br /> Please update to v${minVersion}`
-        }
-        else {
-          // Update status based on response
-          extensionStatusJSON.status = result.status
-          extensionStatusJSON.message = result.message
-          extensionStatusJSON.showBetaMessage = (result.showBetaMessage === true)
-        }
-
-        console.log("Extension status fetched and saved")
-        resolve("Extension status fetched and saved")
-      })
-      .catch((err) => {
-        console.error(err)
-        reject("Could not fetch extension status")
-
-        logError("008", err)
-      })
+    console.log("Extension status set to running")
+    resolve("Extension status set to running")
   })
 }
 

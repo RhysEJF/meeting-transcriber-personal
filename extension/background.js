@@ -21,18 +21,6 @@ const PLATFORM_CONFIGS = {
         js: ["content-google-meet.js"],
         matches: ["https://meet.google.com/*"],
         excludeMatches: ["https://meet.google.com/", "https://meet.google.com/landing"]
-    },
-    "zoom": {
-        id: "content-zoom",
-        js: ["content-zoom.js"],
-        matches: ["https://*.zoom.us/*"],
-        excludeMatches: []
-    },
-    "teams": {
-        id: "content-teams",
-        js: ["content-teams.js"],
-        matches: ["https://teams.live.com/*", "https://teams.microsoft.com/*"],
-        excludeMatches: []
     }
 }
 
@@ -40,7 +28,7 @@ const DEFAULT_LOCAL_WEBHOOK_URL = "http://localhost:3456/upload"
 
 /**
  * Sets the extension badge to reflect current state.
- * @param {"idle" | "recording" | "saved" | "error"} state
+ * @param {"idle" | "recording" | "saved" | "error" | "warning"} state
  */
 function setBadgeState(state) {
     switch (state) {
@@ -58,6 +46,10 @@ function setBadgeState(state) {
         case "error":
             chrome.action.setBadgeText({ text: "!" })
             chrome.action.setBadgeBackgroundColor({ color: "#F44336" })
+            break
+        case "warning":
+            chrome.action.setBadgeText({ text: "CC?" })
+            chrome.action.setBadgeBackgroundColor({ color: "#FF9800" })
             break
     }
 }
@@ -170,6 +162,22 @@ chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendRespo
             })
     }
 
+    if (message.type === "caption_disrupted") {
+        // Caption container was removed mid-meeting — set warning badge
+        setBadgeState("warning")
+        /** @type {ExtensionResponse} */
+        const response = { success: true }
+        sendResponse(response)
+    }
+
+    if (message.type === "cc_unavailable") {
+        // CC button not found within timeout — set warning badge
+        setBadgeState("warning")
+        /** @type {ExtensionResponse} */
+        const response = { success: true }
+        sendResponse(response)
+    }
+
     if (message.type === "get_platform_status") {
         /** @type {Platform} */
         let platform = message.platform || "google_meet"
@@ -196,29 +204,19 @@ chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendRespo
         let platform = message.platform || "google_meet"
 
         requestPlatformPermission(platform).then(() => {
-            // After permissions are granted, register both the scripts and the redirect rule for zoom
-            const promises = [registerContentScript(platform)]
-            if (platform === "zoom") {
-                promises.push(registerZoomRedirect())
-            }
-
-            Promise.all(promises).then((results) => {
+            registerContentScript(platform).then((result) => {
                 /** @type {ExtensionResponse} */
-                const response = { success: true, message: results[0] }
+                const response = { success: true, message: result }
                 sendResponse(response)
             }).catch((error) => {
-                // Fails with error codes: not defined
                 const parsedError = /** @type {ErrorObject} */ (error)
-
                 /** @type {ExtensionResponse} */
                 const response = { success: false, message: parsedError }
                 sendResponse(response)
             })
         })
             .catch((error) => {
-                // Fails with error codes: not defined
                 const parsedError = /** @type {ErrorObject} */ (error)
-
                 /** @type {ExtensionResponse} */
                 const response = { success: false, message: parsedError }
                 sendResponse(response)
@@ -229,20 +227,12 @@ chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendRespo
         /** @type {Platform} */
         let platform = message.platform || "google_meet"
 
-        // To disable, we simply unregister the content scripts and any redirect rules
-        const promises = [deregisterContentScript(platform)]
-
-        if (platform === "zoom") {
-            promises.push(deregisterZoomRedirect())
-        }
-
-        Promise.all(promises).then((results) => {
+        deregisterContentScript(platform).then((result) => {
             /** @type {ExtensionResponse} */
-            const response = { success: true, message: results[0] }
+            const response = { success: true, message: result }
             sendResponse(response)
         }).catch((error) => {
             const parsedError = /** @type {ErrorObject} */ (error)
-
             /** @type {ExtensionResponse} */
             const response = { success: false, message: parsedError }
             sendResponse(response)
@@ -309,7 +299,7 @@ chrome.runtime.onUpdateAvailable.addListener(() => {
     })
 })
 
-// Register content scripts and Zoom redirect whenever runtime permission change—mostly serves as a backup for changes made outside the UI.
+// Register content scripts whenever runtime permission changes — backup for changes made outside the UI.
 chrome.permissions.onAdded.addListener((event) => {
     // Prevent competing with explicit content script registrations
     setTimeout(() => {
@@ -334,6 +324,93 @@ chrome.runtime.onInstalled.addListener(() => {
             localWebhookUrl: resultSync.localWebhookUrl || DEFAULT_LOCAL_WEBHOOK_URL,
         }, function () { })
     })
+})
+
+// --- Crash recovery ---
+// On service worker startup (every activation), check for orphaned transcript data
+// that was never processed into the meetings array (e.g., tab crash, extension restart).
+// Also drain any pending uploads that accumulated from prior webhook failures.
+(function crashRecovery() {
+    chrome.storage.local.get(["meetingTabId", "meetingStartTimestamp", "transcript", "meetings", "pending_uploads"], function (resultLocalUntyped) {
+        const result = /** @type {ResultLocal} */ (resultLocalUntyped)
+
+        // Check for orphaned transcript data: meetingStartTimestamp exists but doesn't match
+        // the last entry in meetings, and no active processing is happening.
+        if (result.meetingStartTimestamp && result.meetingTabId !== "processing") {
+            /** @type {Meeting | undefined} */
+            let lastSavedMeeting
+            if (result.meetings && result.meetings.length > 0) {
+                lastSavedMeeting = result.meetings[result.meetings.length - 1]
+            }
+
+            const isOrphaned = !lastSavedMeeting || (result.meetingStartTimestamp !== lastSavedMeeting.meetingStartTimestamp)
+            const hasData = result.transcript && result.transcript.length > 0
+
+            if (isOrphaned && hasData) {
+                console.log("Crash recovery: found orphaned transcript data, processing...")
+                // Check if the meeting tab still exists
+                if (typeof result.meetingTabId === "number") {
+                    chrome.tabs.get(result.meetingTabId, function (tab) {
+                        if (chrome.runtime.lastError || !tab) {
+                            // Tab is gone — process the orphaned data
+                            processLastMeeting()
+                                .then(() => console.log("Crash recovery: orphaned transcript processed successfully"))
+                                .catch((err) => console.error("Crash recovery: failed to process orphaned transcript:", err))
+                                .finally(() => clearTabIdAndApplyUpdate())
+                        } else {
+                            console.log("Crash recovery: meeting tab still exists, skipping")
+                        }
+                    })
+                } else {
+                    // meetingTabId is null or invalid — safe to process
+                    processLastMeeting()
+                        .then(() => console.log("Crash recovery: orphaned transcript processed successfully"))
+                        .catch((err) => console.error("Crash recovery: failed to process orphaned transcript:", err))
+                        .finally(() => clearTabIdAndApplyUpdate())
+                }
+            }
+        }
+
+        // Drain any pending uploads from prior webhook failures
+        const pendingUploads = result.pending_uploads || []
+        if (pendingUploads.length > 0) {
+            console.log(`Crash recovery: found ${pendingUploads.length} pending upload(s), attempting to drain...`)
+            drainPendingUploads(pendingUploads, 0).then(remaining => {
+                chrome.storage.local.set({ pending_uploads: remaining }, function () {
+                    if (remaining.length === 0) {
+                        console.log("Crash recovery: all pending uploads drained successfully")
+                    } else {
+                        console.log(`Crash recovery: ${remaining.length} upload(s) still pending`)
+                    }
+                })
+            })
+        }
+    })
+})()
+
+// --- Periodic pending upload retry via chrome.alarms (reliable in MV3 service workers) ---
+chrome.alarms.create("retry_pending_uploads", { periodInMinutes: 5 })
+
+chrome.alarms.onAlarm.addListener(function (alarm) {
+    if (alarm.name === "retry_pending_uploads") {
+        chrome.storage.local.get(["pending_uploads"], function (resultLocalUntyped) {
+            const result = /** @type {ResultLocal} */ (resultLocalUntyped)
+            const pendingUploads = result.pending_uploads || []
+            if (pendingUploads.length > 0) {
+                console.log(`Periodic retry: ${pendingUploads.length} pending upload(s), attempting drain...`)
+                drainPendingUploads(pendingUploads, 0).then(remaining => {
+                    chrome.storage.local.set({ pending_uploads: remaining }, function () {
+                        if (remaining.length === 0) {
+                            console.log("Periodic retry: all pending uploads drained")
+                            setBadgeState("idle")
+                        } else {
+                            console.log(`Periodic retry: ${remaining.length} upload(s) still pending`)
+                        }
+                    })
+                })
+            }
+        })
+    }
 })
 
 // Download transcripts, post webhook if URL is enabled and available
@@ -972,7 +1049,7 @@ function registerContentScript(platform, showNotification = true) {
                                                     type: "basic",
                                                     iconUrl: "icon.png",
                                                     title: "Enabled!",
-                                                    message: platform === "google_meet" ? `Refresh any existing meeting pages` : ` ${platform === "teams" ? `Join Teams meetings on the browser` : `Zoom meetings will automatically open in the browser`}. Refresh any existing pages.`
+                                                    message: `Refresh any existing meeting pages`
                                                 })
                                             }
                                         })
@@ -993,68 +1070,15 @@ function registerContentScript(platform, showNotification = true) {
 }
 
 function reRegisterContentScripts() {
-    chrome.storage.sync.get(["wantGoogleMeet", "wantTeams", "wantZoom"], function (resultSyncUntyped) {
+    chrome.storage.sync.get(["wantGoogleMeet"], function (resultSyncUntyped) {
         const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
 
-        Promise.all([
-            getPermissionStatus("google_meet"),
-            getPermissionStatus("teams"),
-            getPermissionStatus("zoom")
-        ]).then((results) => {
-            const promises = []
-
-            // Register content scripts if permissions are available and if user has not explicitly opted out
-            if (results[0] === "Enabled" && (resultSync.wantGoogleMeet !== false)) {
-                promises.push(registerContentScript("google_meet", false))
-            }
-            if (results[1] === "Enabled" && (resultSync.wantTeams !== false)) {
-                promises.push(registerContentScript("teams", false))
-            }
-            if (results[2] === "Enabled" && (resultSync.wantZoom !== false)) {
-                promises.push(registerContentScript("zoom", false))
-                promises.push(registerZoomRedirect())
-            }
-
-            Promise.all(promises)
-                .catch((error) => {
-                    console.log(error)
-                })
-        })
-    })
-}
-
-function registerZoomRedirect() {
-    return new Promise((resolve, reject) => {
-        // Check if we have the host permission required for the redirect
-        chrome.permissions.contains({
-            origins: ["https://*.zoom.us/*"]
-        }).then((hasHostPermission) => {
-            if (hasHostPermission) {
-                // Check if the ruleset is already enabled to avoid redundant updates
-                chrome.declarativeNetRequest.getEnabledRulesets().then((enabledRulesets) => {
-                    const rulesetId = "ruleset_1"
-
-                    if (enabledRulesets.includes(rulesetId)) {
-                        console.log("Zoom redirect ruleset already active")
-                        resolve("Zoom redirect already active")
-                    }
-                    else {
-                        // Enable the ruleset
-                        chrome.declarativeNetRequest.updateEnabledRulesets({
-                            enableRulesetIds: [rulesetId]
-                        }).then(() => {
-                            console.log("Zoom redirect ruleset enabled successfully")
-                            resolve("Zoom redirect registered")
-                        }).catch((error) => {
-                            console.error("Failed to enable DNR ruleset:", error)
-                            reject("Failed to enable redirect ruleset")
-                        })
-                    }
-                })
-            }
-            else {
-                reject("Insufficient permissions")
-                return
+        getPermissionStatus("google_meet").then((status) => {
+            if (status === "Enabled" && (resultSync.wantGoogleMeet !== false)) {
+                registerContentScript("google_meet", false)
+                    .catch((error) => {
+                        console.log(error)
+                    })
             }
         })
     })
@@ -1089,31 +1113,6 @@ function deregisterContentScript(platform) {
                         })
                 }
             })
-    })
-}
-
-function deregisterZoomRedirect() {
-    return new Promise((resolve, reject) => {
-        const rulesetId = "ruleset_1"
-
-        chrome.declarativeNetRequest.getEnabledRulesets().then((enabledRulesets) => {
-            if (!enabledRulesets.includes(rulesetId)) {
-                console.log("Zoom redirect ruleset already disabled")
-                resolve("Zoom redirect already disabled")
-            }
-            else {
-                // Disable the ruleset
-                chrome.declarativeNetRequest.updateEnabledRulesets({
-                    disableRulesetIds: [rulesetId]
-                }).then(() => {
-                    console.log("Zoom redirect ruleset disabled successfully")
-                    resolve("Zoom redirect deregistered")
-                }).catch((error) => {
-                    console.error("Failed to disable DNR ruleset:", error)
-                    reject("Failed to disable redirect ruleset")
-                })
-            }
-        })
     })
 }
 
