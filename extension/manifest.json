@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Meeting Transcriber",
-  "version": "1.0.0",
-  "description": "Captures speaker-named transcripts from Google Meet",
+  "version": "1.1.0",
+  "description": "Captures speaker-named transcripts from Google Meet, Zoom (web), and Microsoft Teams (web)",
   "action": {
     "default_icon": {
       "16": "icons/icon-16.png",
@@ -20,15 +20,29 @@
     "storage",
     "downloads",
     "scripting",
-    "alarms"
+    "alarms",
+    "declarativeNetRequest"
   ],
   "host_permissions": [
-    "https://meet.google.com/*"
+    "https://meet.google.com/*",
+    "https://zoom.us/*",
+    "https://*.zoom.us/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*"
   ],
   "optional_permissions": [
     "notifications"
   ],
   "background": {
     "service_worker": "background.js"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "zoom_redirect",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
   }
 }

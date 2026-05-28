@@ -21,6 +21,18 @@ const PLATFORM_CONFIGS = {
         js: ["content-google-meet.js"],
         matches: ["https://meet.google.com/*"],
         excludeMatches: ["https://meet.google.com/", "https://meet.google.com/landing"]
+    },
+    "zoom": {
+        id: "content-zoom",
+        js: ["content-zoom.js"],
+        matches: ["https://zoom.us/wc/*", "https://*.zoom.us/wc/*"],
+        excludeMatches: []
+    },
+    "teams": {
+        id: "content-teams",
+        js: ["content-teams.js"],
+        matches: ["https://teams.microsoft.com/*", "https://teams.live.com/*"],
+        excludeMatches: []
     }
 }
 
@@ -199,49 +211,7 @@ chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendRespo
             })
     }
 
-    if ((message.type === "enable_platform")) {
-        /** @type {Platform} */
-        let platform = message.platform || "google_meet"
-
-        requestPlatformPermission(platform).then(() => {
-            registerContentScript(platform).then((result) => {
-                /** @type {ExtensionResponse} */
-                const response = { success: true, message: result }
-                sendResponse(response)
-            }).catch((error) => {
-                const parsedError = /** @type {ErrorObject} */ (error)
-                /** @type {ExtensionResponse} */
-                const response = { success: false, message: parsedError }
-                sendResponse(response)
-            })
-        })
-            .catch((error) => {
-                const parsedError = /** @type {ErrorObject} */ (error)
-                /** @type {ExtensionResponse} */
-                const response = { success: false, message: parsedError }
-                sendResponse(response)
-            })
-    }
-
-    if (message.type === "disable_platform") {
-        /** @type {Platform} */
-        let platform = message.platform || "google_meet"
-
-        deregisterContentScript(platform).then((result) => {
-            /** @type {ExtensionResponse} */
-            const response = { success: true, message: result }
-            sendResponse(response)
-        }).catch((error) => {
-            const parsedError = /** @type {ErrorObject} */ (error)
-            /** @type {ExtensionResponse} */
-            const response = { success: false, message: parsedError }
-            sendResponse(response)
-        })
-    }
-
     if (message.type === "open_popup") {
-        /** @type {Platform} */
-
         openExtensionPopup().then((message) => {
             /** @type {ExtensionResponse} */
             const response = { success: true, message: message }
@@ -324,13 +294,13 @@ chrome.runtime.onInstalled.addListener(() => {
             localWebhookUrl: resultSync.localWebhookUrl || DEFAULT_LOCAL_WEBHOOK_URL,
         }, function () { })
     })
-})
+});
 
 // --- Crash recovery ---
 // On service worker startup (every activation), check for orphaned transcript data
 // that was never processed into the meetings array (e.g., tab crash, extension restart).
 // Also drain any pending uploads that accumulated from prior webhook failures.
-(function crashRecovery() {
+function crashRecovery() {
     chrome.storage.local.get(["meetingTabId", "meetingStartTimestamp", "transcript", "meetings", "pending_uploads"], function (resultLocalUntyped) {
         const result = /** @type {ResultLocal} */ (resultLocalUntyped)
 
@@ -386,7 +356,8 @@ chrome.runtime.onInstalled.addListener(() => {
             })
         }
     })
-})()
+}
+crashRecovery()
 
 // --- Periodic pending upload retry via chrome.alarms (reliable in MV3 service workers) ---
 chrome.alarms.create("retry_pending_uploads", { periodInMinutes: 5 })
@@ -611,11 +582,6 @@ function downloadTranscript(index, isWebhookEnabled) {
                         }).then(() => {
                             console.log("Transcript downloaded")
                             resolve("Transcript downloaded successfully")
-
-                            // Increment anonymous transcript generated count to a Google sheet
-                            fetch(`https://script.google.com/macros/s/AKfycbxgUPDKDfreh2JIs8pIC-9AyQJxq1lx9Q1qI2SVBjJRvXQrYCPD2jjnBVQmds2mYeD5nA/exec?version=${chrome.runtime.getManifest().version}&isWebhookEnabled=${isWebhookEnabled}&meetingSoftware=${meeting.meetingSoftware}`, {
-                                mode: "no-cors"
-                            })
                         }).catch((err) => {
                             console.error(err)
                             chrome.downloads.download({
@@ -626,14 +592,6 @@ function downloadTranscript(index, isWebhookEnabled) {
                             })
                             console.log("Invalid file name. Transcript downloaded to MeetingTranscriber directory with simple file name.")
                             resolve("Transcript downloaded successfully with default file name")
-
-                            // Logs anonymous errors to a Google sheet for swift debugging   
-                            fetch(`https://script.google.com/macros/s/AKfycbwN-bVkVv3YX4qvrEVwG9oSup0eEd3R22kgKahsQ3bCTzlXfRuaiO7sUVzH9ONfhL4wbA/exec?version=${chrome.runtime.getManifest().version}&code=009&error=${encodeURIComponent(err)}&meetingSoftware=${meeting.meetingSoftware}`, { mode: "no-cors" })
-
-                            // Increment anonymous transcript generated count to a Google sheet
-                            fetch(`https://script.google.com/macros/s/AKfycbxgUPDKDfreh2JIs8pIC-9AyQJxq1lx9Q1qI2SVBjJRvXQrYCPD2jjnBVQmds2mYeD5nA/exec?version=${chrome.runtime.getManifest().version}&isWebhookEnabled=${isWebhookEnabled}&meetingSoftware=${meeting.meetingSoftware}`, {
-                                mode: "no-cors"
-                            })
                         })
                     }
                     else {
@@ -1070,16 +1028,25 @@ function registerContentScript(platform, showNotification = true) {
 }
 
 function reRegisterContentScripts() {
-    chrome.storage.sync.get(["wantGoogleMeet"], function (resultSyncUntyped) {
+    chrome.storage.sync.get(["wantGoogleMeet", "wantZoom", "wantTeams"], function (resultSyncUntyped) {
         const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
 
-        getPermissionStatus("google_meet").then((status) => {
-            if (status === "Enabled" && (resultSync.wantGoogleMeet !== false)) {
-                registerContentScript("google_meet", false)
-                    .catch((error) => {
-                        console.log(error)
-                    })
-            }
+        /** @type {Array<{platform: Platform, want: boolean}>} */
+        const platforms = [
+            { platform: "google_meet", want: resultSync.wantGoogleMeet !== false },
+            { platform: "zoom", want: resultSync.wantZoom !== false },
+            { platform: "teams", want: resultSync.wantTeams !== false }
+        ]
+
+        platforms.forEach(({ platform, want }) => {
+            getPermissionStatus(platform).then((status) => {
+                if (status === "Enabled" && want) {
+                    registerContentScript(platform, false)
+                        .catch((error) => {
+                            console.log(error)
+                        })
+                }
+            })
         })
     })
 }

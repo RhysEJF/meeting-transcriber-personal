@@ -163,8 +163,11 @@ function meetingRoutines(uiType) {
       if ((personNameBuffer !== "") && (transcriptTextBuffer !== "")) {
         pushBufferToTranscript()
       }
-      // Write to storage synchronously (best-effort — chrome.storage is async but fires before unload completes in practice)
-      overWriteChromeStorage(["transcript", "chatMessages"], true)
+      // Write to storage (best-effort — chrome.storage is async but fires before unload completes in practice).
+      // Do NOT send download message here: the background script's tabs.onRemoved handler will
+      // process the saved data when the tab actually closes. Sending meeting_ended from here
+      // would race with onRemoved and risk duplicate processing.
+      overWriteChromeStorage(["transcript", "chatMessages"], false)
       console.log("Emergency save triggered — partial transcript saved")
     }
 
@@ -209,6 +212,14 @@ function meetingRoutines(uiType) {
         const transcriptTargetNode = targetNode
 
         if (transcriptTargetNode) {
+          // Hide captions from view while keeping MutationObserver active.
+          // Using visibility:hidden + position:absolute keeps the element in the DOM
+          // so text nodes continue updating and the observer fires normally.
+          const captionContainer = transcriptTargetNode.closest('div[role="region"]') || transcriptTargetNode.parentElement
+          if (captionContainer) {
+            captionContainer.style.cssText += '; opacity: 0 !important; position: absolute !important; pointer-events: none !important; height: 0 !important; overflow: hidden !important;'
+          }
+
           // Create transcript observer instance linked to the callback function. Registered irrespective of operation mode, so that any website transcript can be picked up during the meeting, independent of the operation mode.
           transcriptObserver = new MutationObserver(transcriptMutationCallback)
 
@@ -696,47 +707,6 @@ function showNotification(extensionStatusJSON) {
   if (extensionStatusJSON.status === 200) {
     obj.style.cssText = `color: #2A9ACA; ${commonCSS}`
     text.innerHTML = extensionStatusJSON.message
-
-    // Add beta message
-    if (extensionStatusJSON.showBetaMessage) {
-      /** @type {ExtensionMessage} */
-      const messageTeams = {
-        type: "get_platform_status",
-        platform: "teams"
-      }
-      /** @type {ExtensionMessage} */
-      const messageZoom = {
-        type: "get_platform_status",
-        platform: "zoom"
-      }
-
-      chrome.runtime.sendMessage(messageTeams, (responseUntyped) => {
-        const response = /** @type {ExtensionResponse} */ (responseUntyped)
-        const isTeamsEnabled = (response.success) && (response.message === "Enabled")
-
-        chrome.runtime.sendMessage(messageZoom, (responseUntyped) => {
-          const response = /** @type {ExtensionResponse} */ (responseUntyped)
-          const isZoomEnabled = (response.success) && (response.message === "Enabled")
-
-          if (!isTeamsEnabled && !isZoomEnabled) {
-            text.innerHTML += `<br/><br/> <b style="color:orange;">Teams and Zoom transcripts are in beta. <u>Click to open popup and enable.</u></b>`
-            obj.style.cssText += `cursor: pointer;`
-
-            text.addEventListener("click", () => {
-              /** @type {ExtensionMessage} */
-              const message = {
-                type: "open_popup",
-              }
-              chrome.runtime.sendMessage(message, function (responseUntyped) {
-                const response = /** @type {ExtensionResponse} */ (responseUntyped)
-              })
-            })
-          }
-        })
-
-
-      })
-    }
   }
   else {
     obj.style.cssText = `color: orange; ${commonCSS}`
@@ -778,7 +748,7 @@ const commonCSS = `background: rgb(255 255 255 / 100%);
  * @param {any} err
  */
 function logError(code, err) {
-  fetch(`https://script.google.com/macros/s/AKfycbwN-bVkVv3YX4qvrEVwG9oSup0eEd3R22kgKahsQ3bCTzlXfRuaiO7sUVzH9ONfhL4wbA/exec?version=${chrome.runtime.getManifest().version}&code=${code}&error=${encodeURIComponent(err)}&meetingSoftware=${meetingSoftware}`, { mode: "no-cors" })
+  console.error(`[Meeting Transcriber] Error ${code}:`, err)
 }
 
 /**

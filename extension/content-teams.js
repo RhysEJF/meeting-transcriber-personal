@@ -25,10 +25,10 @@ function teams() {
   /** @type {ExtensionStatusJSON} */
   const extensionStatusJSON_bug = {
     "status": 400,
-    "message": `<strong>Meeting Transcriber encountered a new error</strong> <br /> Please report it <a href="https://github.com/vivek-nexus/meeting-transcriber/issues" target="_blank">here</a>.`
+    "message": `<strong>Meeting Transcriber encountered an error</strong> <br /> Please check the extension and try again.`
   }
 
-  const reportErrorMessage = "There is a bug in Meeting Transcriber. Please report it at https://github.com/vivek-nexus/meeting-transcriber/issues"
+  const reportErrorMessage = "Meeting Transcriber encountered a bug. Please check the extension console for details."
   /** @type {MutationObserverInit} */
   const mutationConfig = { childList: true, attributes: true, subtree: true, characterData: true }
 
@@ -64,9 +64,12 @@ function teams() {
   // Capture meeting end to suppress any errors
   let hasMeetingEnded = false
 
+  // Caption parent observer for detecting caption container removal mid-meeting
+  /** @type {MutationObserver | null} */
+  let captionParentObserver = null
+
   /** @type {ExtensionStatusJSON} */
   let extensionStatusJSON
-
 
 
 
@@ -126,6 +129,26 @@ function teams() {
       //*********** MEETING START ROUTINES **********//
       updateMeetingTitle()
 
+      // --- Tab close / visibility change recovery ---
+      // Flush and save partial transcript if the tab is closing or hidden mid-meeting.
+      function emergencySave() {
+        if (hasMeetingEnded) return
+        if ((personNameBuffer !== "") && (transcriptTextBuffer !== "")) {
+          pushBufferToTranscript()
+        }
+        // Best-effort write to storage. Do NOT send download message here — background's
+        // tabs.onRemoved handler will process the saved data when the tab actually closes.
+        overWriteChromeStorage(["transcript", "chatMessages"], false)
+        console.log("Emergency save triggered — partial transcript saved")
+      }
+
+      window.addEventListener("beforeunload", emergencySave)
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "hidden" && hasMeetingStarted && !hasMeetingEnded) {
+          emergencySave()
+        }
+      })
+
       // Fire captions shortcut based on operation mode. Async operation.
       chrome.storage.sync.get(["operationMode"], function (resultSyncUntyped) {
         const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
@@ -158,8 +181,10 @@ function teams() {
         const transcriptTargetNode = element
 
         if (transcriptTargetNode) {
-          // Attempt to dim down the transcript
-          transcriptTargetNode.setAttribute("style", "opacity:0.2")
+          // Hide captions from view while keeping MutationObserver active.
+          // Using visibility:hidden + position:absolute keeps the element in the DOM
+          // so text nodes continue updating and the observer fires normally.
+          /** @type {HTMLElement} */ (transcriptTargetNode).style.cssText += '; opacity: 0 !important; position: absolute !important; pointer-events: none !important; height: 0 !important; overflow: hidden !important;'
 
           console.log(`Registering mutation observer on [data-tid="closed-caption-v2-virtual-list-content"]`)
 
@@ -168,6 +193,29 @@ function teams() {
 
           // Start observing the transcript element and chat messages element for configured mutations
           transcriptObserver.observe(transcriptTargetNode, mutationConfig)
+
+          // --- Caption disruption detection ---
+          // Watch the caption container's parent for removal of the caption region.
+          // If captions are disabled mid-meeting, show warning and preserve data.
+          const captionParent = transcriptTargetNode.parentElement
+          if (captionParent) {
+            captionParentObserver = new MutationObserver((mutations) => {
+              for (const mutation of mutations) {
+                for (const removed of mutation.removedNodes) {
+                  if (removed === transcriptTargetNode || (removed instanceof HTMLElement && removed.contains && removed.contains(transcriptTargetNode))) {
+                    console.warn("Caption container removed — captions may have been disabled")
+                    if ((personNameBuffer !== "") && (transcriptTextBuffer !== "")) {
+                      pushBufferToTranscript()
+                    }
+                    chrome.runtime.sendMessage({ type: "caption_disrupted" })
+                    showNotification({ status: 400, message: "<strong>Captions were disabled</strong> <br /> Partial transcript has been preserved. Re-enable captions to continue." })
+                    return
+                  }
+                }
+              }
+            })
+            captionParentObserver.observe(captionParent, { childList: true, subtree: true })
+          }
         }
         else {
           throw new Error("Transcript element not found in DOM")
@@ -200,6 +248,9 @@ function teams() {
             hasMeetingEnded = true
             if (transcriptObserver) {
               transcriptObserver.disconnect()
+            }
+            if (captionParentObserver) {
+              captionParentObserver.disconnect()
             }
 
             // Push any data in the buffer variables to the transcript array, but avoid pushing blank ones. Needed to handle one or more speaking when meeting ends.
@@ -453,7 +504,7 @@ function teams() {
 
     logo.setAttribute(
       "src",
-      "https://ejnana.github.io/transcripto-status/icon.png"
+      chrome.runtime.getURL("icons/icon-128.png")
     )
     logo.setAttribute("height", "32px")
     logo.setAttribute("width", "32px")
@@ -485,34 +536,34 @@ function teams() {
   }
 
   // CSS for notification
-  const commonCSS = `background: rgb(255 255 255 / 100%); 
-    backdrop-filter: blur(16px); 
+  const commonCSS = `background: rgb(255 255 255 / 100%);
+    backdrop-filter: blur(16px);
     position: fixed;
-    bottom: 5%; 
-    left: 0; 
-    right: 0; 
-    margin-left: auto; 
+    bottom: 5%;
+    left: 0;
+    right: 0;
+    margin-left: auto;
     margin-right: auto;
-    max-width: 780px;  
-    z-index: 1000; 
+    max-width: 780px;
+    z-index: 1000;
     padding: 0rem 1rem;
-    border-radius: 8px; 
-    display: flex; 
-    justify-content: center; 
-    align-items: center; 
-    gap: 16px;  
-    font-size: 1rem; 
-    line-height: 1.5; 
+    border-radius: 8px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+    font-size: 1rem;
+    line-height: 1.5;
     box-shadow: rgba(0, 0, 0, 0.16) 0px 10px 36px 0px, rgba(0, 0, 0, 0.06) 0px 0px 0px 1px;`
 
 
   /**
-   * @description Logs anonymous errors to a Google sheet for swift debugging
+   * @description Logs errors locally. No remote logging in this private fork.
    * @param {string} code
    * @param {any} err
    */
   function logError(code, err) {
-    fetch(`https://script.google.com/macros/s/AKfycbwN-bVkVv3YX4qvrEVwG9oSup0eEd3R22kgKahsQ3bCTzlXfRuaiO7sUVzH9ONfhL4wbA/exec?version=${chrome.runtime.getManifest().version}&code=${code}&error=${encodeURIComponent(err)}&meetingSoftware=${meetingSoftware}`, { mode: "no-cors" })
+    console.error(`[Meeting Transcriber/Teams] Error ${code}:`, err)
   }
 
   /**
@@ -535,42 +586,13 @@ function teams() {
 
 
   /**
-   * @description Fetches extension status from GitHub and saves to chrome storage. Defaults to 200, if remote server is unavailable.
+   * @description Always reports the extension as running. No remote status check in this private fork.
    */
   function checkExtensionStatus() {
-    return new Promise((resolve, reject) => {
-      // Set default value as 200
-      extensionStatusJSON = { status: 200, message: "<b>Meeting Transcriber is ready, enabling captions...</b> <br /> Please enable manually if not successful (More > Captions)" }
-
-      // https://stackoverflow.com/a/42518434
-      fetch(
-        "https://ejnana.github.io/transcripto-status/status-prod-teams.json",
-        { cache: "no-store" }
-      )
-        .then((response) => response.json())
-        .then((result) => {
-          const minVersion = result.minVersion
-
-          // Disable extension if version is below the min version
-          if (!meetsMinVersion(chrome.runtime.getManifest().version, minVersion)) {
-            extensionStatusJSON.status = 400
-            extensionStatusJSON.message = `<strong>Meeting Transcriber is not running</strong> <br /> Please update to v${minVersion} by following <a href="https://github.com/vivek-nexus/meeting-transcriber/wiki/Manually-update-Meeting Transcriber" target="_blank">these instructions</a>`
-          }
-          else {
-            // Update status based on response
-            extensionStatusJSON.status = result.status
-            extensionStatusJSON.message = result.message
-          }
-
-          console.log("Extension status fetched and saved")
-          resolve("Extension status fetched and saved")
-        })
-        .catch((err) => {
-          console.error(err)
-          reject("Could not fetch extension status")
-
-          logError("008", err)
-        })
+    return new Promise((resolve) => {
+      extensionStatusJSON = { status: 200, message: "<b>Meeting Transcriber is ready, enabling captions...</b> <br /> Please enable manually if not successful (More > Language > Captions)" }
+      console.log("Extension status set to running")
+      resolve("Extension status set to running")
     })
   }
 
