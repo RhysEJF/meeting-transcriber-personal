@@ -3,6 +3,15 @@
   "name": "Meeting Transcriber",
   "version": "1.1.0",
   "description": "Captures speaker-named transcripts from Google Meet, Zoom (web), and Microsoft Teams (web)",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "meeting-transcriber-firefox@rhysejf.github.io",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
   "action": {
     "default_icon": {
       "16": "icons/icon-16.png",
@@ -34,7 +43,8 @@
     "notifications"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
   },
   "declarative_net_request": {
     "rule_resources": [
