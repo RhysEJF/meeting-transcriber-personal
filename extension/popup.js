@@ -13,13 +13,19 @@ window.onload = function () {
   }
 
   function updateStatus() {
-    chrome.storage.local.get(["meeting_active", "meetings"], function (result) {
-      // Update recording status
-      const isActive = result.meeting_active === true
+    chrome.storage.local.get(["meetingTabId", "meetings"], function (result) {
+      // Update recording status.
+      // meetingTabId is the only live-state key the background actually maintains: it is set to the
+      // meeting tab's id when a meeting starts, to "processing" while the transcript is being saved,
+      // and cleared afterwards. This used to read a "meeting_active" key that nothing ever wrote, so
+      // the panel reported Idle through every recording (fixed 2026-09-08).
+      const isSaving = result.meetingTabId === "processing"
+      const isActive = typeof result.meetingTabId === "number"
       if (statusDot && statusLabel) {
-        statusDot.className = "status-dot " + (isActive ? "recording" : "idle")
-        statusLabel.className = "status-label " + (isActive ? "recording" : "idle")
-        statusLabel.textContent = isActive ? "Recording" : "Idle"
+        const state = isActive ? "recording" : "idle"
+        statusDot.className = "status-dot " + state
+        statusLabel.className = "status-label " + state
+        statusLabel.textContent = isActive ? "Recording" : (isSaving ? "Saving transcript" : "Idle")
       }
 
       // Update last transcript

@@ -97,6 +97,12 @@ chrome.runtime.onMessage.addListener(function (messageUnTyped, sender, sendRespo
                     // Fails with error codes: 009, 010, 011, 012, 013, 014
                     const parsedError = /** @type {ErrorObject} */ (error)
 
+                    // Clear the REC badge on the way out. Error 014 (nothing captured, usually
+                    // captions never came on) used to leave the badge showing REC indefinitely,
+                    // so the toolbar claimed to be recording long after the call ended and the
+                    // transcript had been dropped (diagnosed 2026-09-08).
+                    setBadgeState("error")
+
                     /** @type {ExtensionResponse} */
                     const response = { success: false, message: parsedError }
                     sendResponse(response)

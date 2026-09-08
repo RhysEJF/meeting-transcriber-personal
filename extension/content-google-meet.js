@@ -3,6 +3,29 @@
 /// <reference path="../types/index.js" />
 
 
+//*********** CROSS-EXTENSION CAPTIONS CLAIM **********//
+// Meeting Transcriber and sitroom can be installed side by side. They run in separate isolated
+// worlds but share one DOM, so an attribute on <html> is an atomic claim: whichever content script
+// asks first owns the captions button on this page and the other one only observes. Without this,
+// both press the button, the second press switches captions straight back off, the caption panel
+// stays empty and the call ends with error 014 and no saved transcript (diagnosed 2026-09-08).
+const CAPTIONS_CLAIM_ATTR = "data-captions-toggle-owner"
+
+/**
+ * Claim the right to press the captions button, or report that another extension already owns it.
+ * @param {string} owner
+ * @returns {boolean} true when this extension may press the button
+ */
+function claimCaptionsToggle(owner) {
+  const root = document.documentElement
+  const current = root.getAttribute(CAPTIONS_CLAIM_ATTR)
+  if (current) {
+    return current === owner
+  }
+  root.setAttribute(CAPTIONS_CLAIM_ATTR, owner)
+  return true
+}
+
 //*********** GLOBAL VARIABLES **********//
 /** @type {ExtensionStatusJSON} */
 const extensionStatusJSON_bug = {
@@ -197,8 +220,19 @@ function meetingRoutines(uiType) {
           if (resultSync.operationMode === "manual") {
             console.log("Manual mode selected, leaving transcript off")
           }
+          else if (!claimCaptionsToggle("meeting-transcriber")) {
+            console.log("Captions button owned by another extension, observing captions only")
+          }
           else {
-            captionsButton.click()
+            // Re-select at press time. captionsButton was found earlier and captions may have been
+            // switched on in between, in which case there is nothing left to press.
+            const liveCaptionsButton = selectElements(captionsIconData.selector, captionsIconData.text)[0]
+            if (liveCaptionsButton) {
+              liveCaptionsButton.click()
+            }
+            else {
+              console.log("Captions are already on, nothing to press")
+            }
           }
         })
 
