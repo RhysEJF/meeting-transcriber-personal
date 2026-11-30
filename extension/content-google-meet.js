@@ -209,11 +209,11 @@ function meetingRoutines(uiType) {
     // **** REGISTER TRANSCRIPT AND CHAT MESSAGES LISTENERS **** //
     // REGISTER TRANSCRIPT LISTENER
     // Wait for captions icon to be visible (with 15s timeout for lobby/slow-load cases).
-    waitForElement(captionsIconData.selector, captionsIconData.text, 15000)
+    // CRITICAL DOM DEPENDENCY. Since Nov 2026 Meet has one "Captions and translation" button
+    // (icon translate_cc, state in aria-pressed) in place of the closed_caption_off icon.
+    // waitForCaptionsToggle handles both UIs.
+    waitForCaptionsToggle(15000)
       .then(() => {
-        // CRITICAL DOM DEPENDENCY
-        const captionsButton = selectElements(captionsIconData.selector, captionsIconData.text)[0]
-
         // Click captions icon for non manual operation modes. Async operation.
         chrome.storage.sync.get(["operationMode"], function (resultSyncUntyped) {
           const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
@@ -224,11 +224,11 @@ function meetingRoutines(uiType) {
             console.log("Captions button owned by another extension, observing captions only")
           }
           else {
-            // Re-select at press time. captionsButton was found earlier and captions may have been
-            // switched on in between, in which case there is nothing left to press.
-            const liveCaptionsButton = selectElements(captionsIconData.selector, captionsIconData.text)[0]
-            if (liveCaptionsButton) {
-              liveCaptionsButton.click()
+            // Re-check at press time. Captions may have been switched on in between, in which
+            // case pressing would turn them off again.
+            const toggle = findCaptionsToggle()
+            if (toggle && !toggle.isOn) {
+              toggle.button.click()
             }
             else {
               console.log("Captions are already on, nothing to press")
@@ -673,6 +673,47 @@ function updateMeetingTitle() {
       overWriteChromeStorage(["meetingTitle"], false)
     }
   })
+}
+
+/**
+ * @description Finds Meet's captions toggle in either UI. Returns the element to click and whether
+ * captions are already on, or null when no toggle is on the page yet.
+ * @returns {{ button: HTMLElement, isOn: boolean } | null}
+ */
+function findCaptionsToggle() {
+  // Nov 2026 UI: "Captions and translation" button, icon translate_cc, state in aria-pressed.
+  // Anchored label match so "Open caption settings" and "Jump to most recent captions" never match.
+  const newButton = /** @type {HTMLElement | undefined} */ (Array.from(document.querySelectorAll("button[aria-pressed]")).find((b) =>
+    /^captions\b/i.test(b.getAttribute("aria-label") || "") ||
+    Array.from(b.querySelectorAll(".google-symbols")).some((i) => i.textContent.trim() === "translate_cc")
+  ))
+  if (newButton) {
+    return { button: newButton, isOn: newButton.getAttribute("aria-pressed") === "true" }
+  }
+  // Older UI: the icon text itself says whether captions are off.
+  const offIcon = /** @type {HTMLElement | undefined} */ (selectElements(".google-symbols", /^closed_caption_off$/)[0])
+  if (offIcon) {
+    return { button: offIcon, isOn: false }
+  }
+  const onIcon = /** @type {HTMLElement | undefined} */ (selectElements(".google-symbols", /^closed_caption$/)[0])
+  if (onIcon) {
+    return { button: onIcon, isOn: true }
+  }
+  return null
+}
+
+/**
+ * @description Waits until a captions toggle is on the page, in either UI.
+ * @param {number} timeoutMs
+ */
+async function waitForCaptionsToggle(timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (!findCaptionsToggle()) {
+    if (Date.now() > deadline) {
+      throw new Error("Timeout waiting for the captions button (translate_cc or closed_caption_off)")
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  }
 }
 
 /**
