@@ -257,6 +257,13 @@ function meetingRoutines(uiType) {
             captionContainer.style.cssText += '; opacity: 0 !important; position: absolute !important; pointer-events: none !important; height: 0 !important; overflow: hidden !important;'
           }
 
+          // Hide Meet's caption panel and keep the video full size (2026-12-01).
+          try {
+            startStageFit(transcriptTargetNode)
+          } catch (err) {
+            console.warn("Stage fit failed, captions still recording:", err)
+          }
+
           // Create transcript observer instance linked to the callback function. Registered irrespective of operation mode, so that any website transcript can be picked up during the meeting, independent of the operation mode.
           transcriptObserver = new MutationObserver(transcriptMutationCallback)
 
@@ -290,6 +297,7 @@ function meetingRoutines(uiType) {
                     const newTarget = added.querySelector(`div[role="region"][tabindex="0"]`)
                     if (newTarget && transcriptObserver) {
                       transcriptObserver.observe(newTarget, mutationConfig)
+                      try { hideCaptionPanel(newTarget) } catch (err) { console.warn(err) }
                       chrome.runtime.sendMessage({ type: "new_meeting_started" })
                       showNotification({ status: 200, message: "<strong>Captions re-enabled</strong> <br /> Transcription resumed" })
                     }
@@ -703,6 +711,95 @@ function findCaptionsToggle() {
     return { button: onIcon, isOn: true }
   }
   return null
+}
+
+/**
+ * @description Makes Meet's whole caption panel (text, language picker, font/colour/settings row)
+ * invisible and unclickable. It stays in the DOM, so caption text keeps updating for the observer.
+ * @param {Element} region the caption region
+ */
+function hideCaptionPanel(region) {
+  // .fJsklc is the absolutely positioned panel above the call controls (Nov 2026). Fallback: walk up
+  // to the first ancestor that is positioned against the bottom of the window.
+  let panel = region.closest(".fJsklc")
+  if (!panel) {
+    let el = region.parentElement
+    for (let i = 0; el && i < 8; i++, el = el.parentElement) {
+      const cs = getComputedStyle(el)
+      if (cs.position === "absolute" && cs.bottom !== "auto") { panel = el; break }
+    }
+  }
+  const target = /** @type {HTMLElement} */ (panel || region)
+  target.style.setProperty("opacity", "0", "important")
+  target.style.setProperty("pointer-events", "none", "important")
+}
+
+/**
+ * @description With captions on, Meet shrinks the video to leave room for the caption panel, and it
+ * does so in its own layout code, so hiding the panel does not give the space back. This scales the
+ * video stage back up to fill the window (visual only: Meet's layout is untouched, clicks still map
+ * correctly). Re-fits when Meet re-lays out or the window resizes, and leaves room for an open side
+ * panel (chat, people). Tested by hand on a solo call 2026-12-01.
+ * @param {Element} region the caption region
+ */
+function startStageFit(region) {
+  hideCaptionPanel(region)
+  const stage = /** @type {HTMLElement | null} */ (document.querySelector('main[jscontroller="izfDQc"]') || document.querySelector("main"))
+  if (!stage) {
+    console.warn("Stage fit: no <main> stage found")
+    return
+  }
+  const TOP = 64
+  const BOTTOM = 96 // call controls
+  const SIDE = 16
+  let lastWritten = ""
+
+  // Left edge of an open side panel (chat, people, activities) on the right, if any.
+  const sidePanelLeft = () => {
+    let left = window.innerWidth
+    for (const el of Array.from(document.querySelectorAll('aside,[role="complementary"],[role="dialog"]'))) {
+      const r = el.getBoundingClientRect()
+      if (r.width > 200 && r.height > 300 && r.left > window.innerWidth / 2 && r.left < left) left = r.left
+    }
+    return left
+  }
+
+  const fit = () => {
+    stage.style.removeProperty("transform")
+    const rects = Array.from(stage.querySelectorAll("[data-participant-id],video"))
+      .map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width > 40 && r.height > 40)
+    if (!rects.length) rects.push(stage.getBoundingClientRect())
+    const L = Math.min(...rects.map((r) => r.left))
+    const T = Math.min(...rects.map((r) => r.top))
+    const w = Math.max(...rects.map((r) => r.right)) - L
+    const h = Math.max(...rects.map((r) => r.bottom)) - T
+    const availW = sidePanelLeft() - SIDE - SIDE
+    const availH = window.innerHeight - TOP - BOTTOM
+    const scale = Math.min(availW / w, availH / h)
+    if (scale > 1.02 && isFinite(scale)) {
+      const sr = stage.getBoundingClientRect()
+      const tx = SIDE + (availW - w * scale) / 2 - (sr.left + (L - sr.left) * scale)
+      const ty = TOP + (availH - h * scale) / 2 - (sr.top + (T - sr.top) * scale)
+      stage.style.setProperty("transform-origin", "0 0", "important")
+      stage.style.setProperty("transform", `translate(${tx}px, ${ty}px) scale(${scale})`, "important")
+    }
+    lastWritten = stage.getAttribute("style") || ""
+  }
+
+  let timer = 0
+  const later = () => { clearTimeout(timer); timer = setTimeout(fit, 150) }
+  new MutationObserver((records) => {
+    // Ignore the style change fit() itself just made, or it would re-fit forever.
+    const onlySelf = records.every((r) => r.target === stage && r.attributeName === "style") &&
+      (stage.getAttribute("style") || "") === lastWritten
+    if (!onlySelf) later()
+    // Watch only the stage's inline styles: Meet re-lays out tiles (joins, leaves, side panel) by
+    // rewriting them. Watching the whole page would also fire on every caption word.
+  }).observe(stage, { attributes: true, subtree: true, attributeFilter: ["style"] })
+  window.addEventListener("resize", later)
+  fit()
+  console.log("Stage fit on: caption panel hidden, video scaled to fill the window")
 }
 
 /**
