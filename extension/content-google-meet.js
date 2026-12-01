@@ -807,17 +807,26 @@ function startStageFit(region) {
  * @returns {{ item: HTMLElement, selected: boolean } | null}
  */
 function findLiveCaptionsItem() {
+  // Read from the live Meet page on 2026-12-01: the dialog's captions item is a <button> labelled
+  // "Turn on captions" (text "closed_caption_off | Turn on captions") when off, and
+  // "Turn off live captions" (text "check | Live captions") when on.
+  for (const b of Array.from(document.querySelectorAll("button[aria-label]"))) {
+    const aria = b.getAttribute("aria-label") || ""
+    if (/^turn on (live )?captions$/i.test(aria)) return { item: /** @type {HTMLElement} */ (b), selected: false }
+    if (/^turn off (live )?captions$/i.test(aria)) return { item: /** @type {HTMLElement} */ (b), selected: true }
+  }
+  // Fallback on visible text, ignoring the icon ligature on the first line.
   const candidates = document.querySelectorAll('[role="menuitemradio"],[role="menuitemcheckbox"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],button,li')
   for (const el of Array.from(candidates)) {
     const text = (/** @type {HTMLElement} */ (el).innerText || "").trim()
-    // The tick is an icon ligature ("check") or a glyph before the label.
-    const label = text.replace(/^(check|done|✓|✔)\s*/i, "").trim()
-    if (label !== "Live captions") continue
+    // Icons are ligature text on their own line ("check", "closed_caption_off"); the label is last.
+    const label = (text.split("\n").pop() || "").replace(/^(check|done|✓|✔)\s*/i, "").trim()
+    if (label !== "Live captions" && label !== "Turn on captions") continue
     // Trust the ARIA state when Meet sets one; fall back to a visible tick only when it does not.
     const stateAttrs = ["aria-checked", "aria-selected", "aria-pressed"].filter((a) => el.hasAttribute(a))
     const selected = stateAttrs.length
       ? stateAttrs.some((a) => el.getAttribute(a) === "true")
-      : label !== text
+      : /^(check|done|✓|✔)\b/i.test(text)
     return { item: /** @type {HTMLElement} */ (el), selected }
   }
   return null
