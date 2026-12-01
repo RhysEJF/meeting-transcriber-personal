@@ -208,13 +208,15 @@ function meetingRoutines(uiType) {
 
     // **** REGISTER TRANSCRIPT AND CHAT MESSAGES LISTENERS **** //
     // REGISTER TRANSCRIPT LISTENER
-    // Wait for captions icon to be visible (with 15s timeout for lobby/slow-load cases).
+    // Two independent steps (changed 2026-12-01):
+    //  1. Try to switch captions on (auto mode only). Failure here is not fatal.
+    //  2. Wait for the caption region for the whole call, however captions get switched on
+    //     (by us, by another extension, or by the user by hand). Previously this gave up after
+    //     10s, so captions turned on manually later in the call were never recorded.
     // CRITICAL DOM DEPENDENCY. Since Nov 2026 Meet has one "Captions and translation" button
-    // (icon translate_cc, state in aria-pressed) in place of the closed_caption_off icon.
-    // waitForCaptionsToggle handles both UIs.
+    // (icon translate_cc) that opens a menu; captions need "Live captions" clicked in that menu.
     waitForCaptionsToggle(15000)
       .then(() => {
-        // Click captions icon for non manual operation modes. Async operation.
         chrome.storage.sync.get(["operationMode"], function (resultSyncUntyped) {
           const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
           if (resultSync.operationMode === "manual") {
@@ -224,24 +226,25 @@ function meetingRoutines(uiType) {
             console.log("Captions button owned by another extension, observing captions only")
           }
           else {
-            // Re-check at press time. Captions may have been switched on in between, in which
-            // case pressing would turn them off again.
-            const toggle = findCaptionsToggle()
-            if (toggle && !toggle.isOn) {
-              toggle.button.click()
-            }
-            else {
-              console.log("Captions are already on, nothing to press")
-            }
+            turnOnCaptions().catch((err) => console.warn("Could not switch captions on automatically:", err))
           }
         })
-
-        // Allow DOM to be updated. Once updated, next "then" block will be executed.
-        // Use 10s timeout — if caption container never appears after clicking CC, captions may be unavailable.
-        return waitForElement(`div[role="region"][tabindex="0"]`, undefined, 10000)
-          .then(targetNode => (targetNode))
       })
+      .catch(() => console.warn("No captions button found within 15s; waiting for captions to be switched on by hand"))
+
+    // Non-fatal reminder if captions are still off 20s in. Capture starts whenever they come on.
+    let captionRegionFound = false
+    setTimeout(() => {
+      if (captionRegionFound || hasMeetingEnded) return
+      console.warn("Captions still off 20s into the call — setting badge warning")
+      chrome.runtime.sendMessage({ type: "cc_unavailable" })
+      showNotification({ status: 400, message: "<strong>Captions are off</strong> <br /> Turn on Live captions (CC button) and recording starts straight away" })
+    }, 20000)
+
+    // Wait up to 4 hours: the region appears whenever captions are switched on.
+    waitForElement(`div[role="region"][tabindex="0"]`, undefined, 4 * 60 * 60 * 1000)
       .then((targetNode) => {
+        captionRegionFound = true
         // CRITICAL DOM DEPENDENCY. Grab the transcript element. This element is present, irrespective of captions ON/OFF, so this executes independent of operation mode.
         const transcriptTargetNode = targetNode
 
@@ -700,6 +703,69 @@ function findCaptionsToggle() {
     return { button: onIcon, isOn: true }
   }
   return null
+}
+
+/**
+ * @description Finds the "Live captions" item in the menu Meet's captions button opens (Nov 2026 UI).
+ * @returns {{ item: HTMLElement, selected: boolean } | null}
+ */
+function findLiveCaptionsItem() {
+  const candidates = document.querySelectorAll('[role="menuitemradio"],[role="menuitemcheckbox"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],button,li')
+  for (const el of Array.from(candidates)) {
+    const text = (/** @type {HTMLElement} */ (el).innerText || "").trim()
+    // The tick is an icon ligature ("check") or a glyph before the label.
+    const label = text.replace(/^(check|done|✓|✔)\s*/i, "").trim()
+    if (label !== "Live captions") continue
+    // Trust the ARIA state when Meet sets one; fall back to a visible tick only when it does not.
+    const stateAttrs = ["aria-checked", "aria-selected", "aria-pressed"].filter((a) => el.hasAttribute(a))
+    const selected = stateAttrs.length
+      ? stateAttrs.some((a) => el.getAttribute(a) === "true")
+      : label !== text
+    return { item: /** @type {HTMLElement} */ (el), selected }
+  }
+  return null
+}
+
+/**
+ * @description Switches captions on in either UI. Old UI: one click. Nov 2026 UI: click the captions
+ * button, then "Live captions" in the menu it opens, then close the menu. Never clicks anything that
+ * is already on, so it cannot switch captions off.
+ */
+async function turnOnCaptions() {
+  const regionSelector = `div[role="region"][tabindex="0"]`
+  if (document.querySelector(regionSelector)) {
+    console.log("Captions are already on, nothing to press")
+    return
+  }
+  const toggle = findCaptionsToggle()
+  if (!toggle) throw new Error("captions button not found")
+  if (!toggle.isOn) {
+    toggle.button.click()
+  }
+  // Old UI: the click alone turns captions on. New UI: a menu opens. Wait up to 3s for either.
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    if (document.querySelector(regionSelector)) {
+      console.log("Captions switched on")
+      return
+    }
+    const live = findLiveCaptionsItem()
+    if (live) {
+      if (!live.selected) {
+        live.item.click()
+        console.log("Clicked Live captions in the captions menu")
+      }
+      // Close the menu so it does not sit over the call controls.
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      if (findLiveCaptionsItem()) {
+        const target = document.activeElement || document.body
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }))
+      }
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error("captions did not come on and no Live captions menu item appeared within 3s")
 }
 
 /**
